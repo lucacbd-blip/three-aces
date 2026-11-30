@@ -466,7 +466,7 @@
      projectId: "three-aces", appId: "1:1234:web:abcd"
    };
    ========================================================================== */
-const APP_VERSION = 'v3.36';
+const APP_VERSION = 'v3.37';
 const FIREBASE_CONFIG = {
   apiKey: "AIzaSyCLlwbfE4ZilKtY5AakOUOl_h7_0uP-VQw",
   authDomain: "three-aces.firebaseapp.com",
@@ -838,7 +838,7 @@ const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&
 // Safe to drop inside onclick="fn('…')" — JS-escape FIRST, then HTML-escape, so a
 // category called "Kids' shirts" survives the round trip instead of breaking the handler.
 const jsq=s=>esc(String(s??'').replace(/\\/g,'\\\\').replace(/'/g,"\\'"));
-const fmt=n=>'$'+(Math.round(n*100)/100).toLocaleString('en-CA',{minimumFractionDigits:2,maximumFractionDigits:2});
+const fmt=n=>'$'+(Math.round(n*100)/100||0).toLocaleString('en-CA',{minimumFractionDigits:2,maximumFractionDigits:2});
 const meU=()=>S.users[me];
 const isAdmin=()=>me && meU() && meU().role==='admin';
 // Point of sale ("retail") — sells like a member, but gets the full Sales
@@ -4047,9 +4047,10 @@ function renderAdmin(){
   tabs.splice(tabs.findIndex(([t])=>t==='reorder'),0,['picnic','Picnic'+picnicBadge()]);
   tabs.splice(tabs.findIndex(([t])=>t==='users'),0,['website','Website']);
   tabs.splice(1,0,['orders','Orders'+ordersBadge()]);
+  tabs.splice(tabs.findIndex(([t])=>t==='attend'),0,['drive','Food Drive']);
   if(!clubRecOn()){
-    tabs=tabs.filter(([t])=>t!=='books'&&t!=='attend'&&t!=='events'&&t!=='claims'&&t!=='sponsors');
-    if(adminTab==='books'||adminTab==='attend'||adminTab==='events'||adminTab==='claims'||adminTab==='sponsors') adminTab='report';
+    tabs=tabs.filter(([t])=>t!=='books'&&t!=='drive'&&t!=='attend'&&t!=='events'&&t!=='claims'&&t!=='sponsors');
+    if(adminTab==='books'||adminTab==='drive'||adminTab==='attend'||adminTab==='events'||adminTab==='claims'||adminTab==='sponsors') adminTab='report';
   }
   $('adminTabs').innerHTML=tabs.map(([t,l])=>
     `<button class="${adminTab===t?'on':''}" onclick="adminTab='${t}';rerender()">${l}</button>`).join('');
@@ -4061,6 +4062,7 @@ function renderAdmin(){
   if(adminTab==='sponsors') b.innerHTML=sponsorsHTML();
   if(adminTab==='events') b.innerHTML=eventsHTML();
   if(adminTab==='attend') b.innerHTML=attendHTML();
+  if(adminTab==='drive') b.innerHTML=driveHTML();
   if(adminTab==='picnic') b.innerHTML=picnicHTML();
   if(adminTab==='reorder') b.innerHTML=reorderHTML();
   if(adminTab==='restock') b.innerHTML=restockHTML();
@@ -4927,6 +4929,226 @@ function delPayment(id){
     +'. The money screen will go back to showing it as still owing.',
     async()=>{ await DB.set(['payments',id],null); toast('Payment deleted'); rerender(); });
 }
+/* ===================== CHRISTMAS FOOD DRIVE =====================================
+   One place for everything that comes in and goes out of the yearly Christmas
+   Food Drive: GoFundMe donations (gross, as the page shows them), cash and
+   e-transfer gifts, GoFundMe's fee, the club's expenses, and money given
+   straight to people in need. Stored under /drive so it never touches the
+   club books. Admin only.                                                     */
+function driveD(){ return S.drive||{}; }
+function driveCfg(){
+  const c=driveD().cfg||{};
+  const p=(c.payout===undefined||c.payout===null||c.payout==='')?null:+c.payout;
+  return {name:c.name||'Christmas Food Drive',goal:+(c.goal??5000)||5000,deadline:c.deadline||'2026-12-13',
+    feeRate:(c.feeRate===undefined||c.feeRate===null||c.feeRate==='')?5.9:+c.feeRate,payout:p};
+}
+function driveList(k){
+  return Object.entries(driveD()[k]||{}).map(([id,v])=>({id,...v}))
+    .sort((a,b)=>String(b.date||'').localeCompare(String(a.date||''))||String(a.name||a.what||a.to||'').localeCompare(String(b.name||b.what||b.to||'')));
+}
+function driveCalc(){
+  const cfg=driveCfg(), gifts=driveList('gifts'), costs=driveList('costs'), outs=driveList('given');
+  const gfm=gifts.filter(g=>g.method==='GoFundMe'), other=gifts.filter(g=>g.method!=='GoFundMe');
+  const sum=l=>l.reduce((a,x)=>a+(+x.amount||0),0);
+  const gfmGross=sum(gfm), otherTotal=sum(other), raised=gfmGross+otherTotal;
+  const feeEst=Math.round(gfmGross*cfg.feeRate)/100;
+  const feeActual=cfg.payout===null?null:Math.round((gfmGross-cfg.payout)*100)/100;
+  const fee=feeActual===null?feeEst:feeActual;
+  const spent=sum(costs), given=sum(outs);
+  return {cfg,gifts,costs,outs,gfm,other,gfmGross,otherTotal,raised,feeEst,feeActual,fee,spent,given,
+    net:Math.round((raised-fee-spent-given)*100)/100};
+}
+function driveRow(title,sub,amt,onclick){
+  return `<div class="regrow" onclick="${onclick}"><div><div class="nm">${esc(title)}</div><div class="sub">${esc(sub)}</div></div>
+    <div style="text-align:right"><b>${fmt(amt)}</b></div></div>`;
+}
+function driveHTML(){
+  if(!isAdmin()) return '<div class="empty">Admins only.</div>';
+  const c=driveCalc(), cfg=c.cfg;
+  const pct=Math.min(100,Math.round(c.raised/cfg.goal*100));
+  const days=Math.ceil((new Date(cfg.deadline+'T23:59:59')-Date.now())/864e5);
+  const dayTxt=isNaN(days)?'':days>0?days+' day'+(days===1?'':'s')+' left':days===0?'Last day':'Closed';
+  const empty=!c.gifts.length&&!c.costs.length&&!c.outs.length;
+  const feeLabel=c.feeActual!==null?'GoFundMe fees (actual: raised − payout)':'GoFundMe fees (estimated at '+cfg.feeRate+'%)';
+  return printHead(cfg.name,'Donations, expenses and money given out')+`
+    <h2 class="noprint">🎄 ${esc(cfg.name)}</h2>
+    <div class="card">
+      <div style="display:flex;justify-content:space-between;align-items:baseline;gap:10px;flex-wrap:wrap">
+        <div><span style="font-size:26px;font-weight:800">${fmt(c.raised)}</span> <span class="muted">raised of ${fmt(cfg.goal)}</span></div>
+        <div class="muted">${esc(dayTxt)}${cfg.deadline?' · closes '+esc(attFmtDay(cfg.deadline)):''}</div></div>
+      <div style="height:10px;background:var(--panel2);border-radius:6px;margin:10px 0 4px;overflow:hidden">
+        <div style="height:100%;width:${pct}%;background:var(--green)"></div></div>
+      <div class="muted">${pct}% of the goal · ${c.gifts.length} donation${c.gifts.length===1?'':'s'}</div>
+    </div>
+    <h2>Where the money stands</h2>
+    <div class="card"><table style="width:100%">
+      <tr><td>GoFundMe donations (${c.gfm.length}) <span class="muted">— as the page shows them</span></td><td class="r">${fmt(c.gfmGross)}</td></tr>
+      <tr><td>Cash, e-transfer and cheque (${c.other.length})</td><td class="r">${fmt(c.otherTotal)}</td></tr>
+      <tr class="totrow"><td><b>Total raised</b></td><td class="r"><b>${fmt(c.raised)}</b></td></tr>
+      <tr><td>− ${esc(feeLabel)}</td><td class="r neg">${fmt(c.fee)}</td></tr>
+      <tr><td>− Expenses (${c.costs.length})</td><td class="r neg">${fmt(c.spent)}</td></tr>
+      <tr><td>− Given to people in need (${c.outs.length})</td><td class="r neg">${fmt(c.given)}</td></tr>
+      <tr class="totrow"><td><b>Left for the food bank</b></td><td class="r ${c.net<0?'neg':'pos'}"><b>${fmt(c.net)}</b></td></tr>
+    </table>
+    <p class="muted" style="margin-bottom:0">${c.feeActual!==null
+      ?`GoFundMe paid out ${fmt(cfg.payout)}; the estimate was ${fmt(c.gfmGross-c.feeEst)}, a difference of ${fmt(cfg.payout-(c.gfmGross-c.feeEst))}.`
+      :`GoFundMe should pay out about ${fmt(c.gfmGross-c.feeEst)}. After it closes, enter the real payout in Settings and this line becomes exact.`}</p></div>
+    <div class="rowbtns noprint" style="flex-wrap:wrap">
+      <button class="btn" onclick="driveGiftModal(null)">＋ Cash / e-transfer gift</button>
+      <button class="btn gray" onclick="driveCostModal(null)">＋ Expense</button>
+      <button class="btn gray" onclick="driveGivenModal(null)">＋ Gave to someone</button></div>
+    <div class="rowbtns noprint" style="flex-wrap:wrap">
+      <button class="btn gray" onclick="driveImportModal()">⬇ Import GoFundMe donors</button>
+      <button class="btn gray" onclick="driveCfgModal()">⚙ Settings</button>
+      <button class="btn gray" onclick="driveCSV()">⬇ Export</button>
+      <button class="btn gray" onclick="window.print()">🖨 Print</button></div>
+    ${empty?`<div class="card" style="border-color:var(--gold)"><b>Nothing recorded yet</b>
+      <p class="muted" style="margin-bottom:0">Use “Import GoFundMe donors” to load the donor list, then add cash gifts, expenses and anything given out.</p></div>`:''}
+    <h2>Donations (${c.gifts.length})</h2>
+    <div class="card">${c.gifts.map(g=>driveRow(g.name||'Anonymous',
+      (g.approx?'≈ ':'')+attFmtDay(g.date)+' · '+(g.method||'')+(g.note?' · '+g.note:''),g.amount,`driveGiftModal('${g.id}')`)).join('')
+      ||'<p class="muted">No donations yet.</p>'}</div>
+    <h2>Expenses (${c.costs.length})</h2>
+    <div class="card">${c.costs.map(x=>driveRow(x.what||'Expense',
+      attFmtDay(x.date)+(x.paidBy?' · paid by '+x.paidBy:'')+(x.note?' · '+x.note:''),x.amount,`driveCostModal('${x.id}')`)).join('')
+      ||'<p class="muted">No expenses yet.</p>'}</div>
+    <h2>Given to people in need (${c.outs.length})</h2>
+    <div class="card">${c.outs.map(x=>driveRow(x.to||'Recipient',
+      attFmtDay(x.date)+(x.foreignAmt?' · paid out as '+x.foreignAmt+' '+(x.foreignCur||''):'')+(x.note?' · '+x.note:''),x.amount,`driveGivenModal('${x.id}')`)).join('')
+      ||'<p class="muted">Nothing given out yet.</p>'}</div>`;
+}
+const _dIn=(id,label,val,extra)=>`<label>${label}</label><input id="${id}" value="${esc(val??'')}" ${extra||''} style="width:100%;box-sizing:border-box">`;
+function driveGiftModal(id){
+  const g=id?((driveD().gifts||{})[id]||{}):{name:'',amount:'',method:'Cash',date:dstr(Date.now()),note:''};
+  openModal(`<h3><button class="x" onclick="closeModal()">✕</button>${id?'Edit':'Add'} donation</h3>
+    ${_dIn('dg_name','Who gave',g.name,'placeholder="Name, or Anonymous"')}
+    ${_dIn('dg_amt','Amount $',g.amount,'type="number" min="0" step="0.01" inputmode="decimal"')}
+    <label>How</label><select id="dg_method" style="width:100%;box-sizing:border-box">${['Cash','E-transfer','Cheque','GoFundMe'].map(m=>`<option ${g.method===m?'selected':''}>${m}</option>`).join('')}</select>
+    ${_dIn('dg_date','Date received',g.date,'type="date"')}
+    ${_dIn('dg_note','Note (optional — e.g. who collected it)',g.note||'')}
+    <div style="height:10px"></div><button class="btn" onclick="driveSaveGift(${id?`'${id}'`:'null'})">Save</button>
+    ${id?`<div style="height:8px"></div><button class="btn red" onclick="driveDel('gifts','${id}')">🗑 Delete this donation</button>`:''}`);
+}
+async function driveSaveGift(id){
+  const amount=Math.round((+$('dg_amt').value||0)*100)/100;
+  if(amount<=0){ toast('Enter the amount',1); return; }
+  const old=id?((driveD().gifts||{})[id]||{}):{};
+  const rec={...old,name:$('dg_name').value.trim()||'Anonymous',amount,method:$('dg_method').value,
+    date:$('dg_date').value||dstr(Date.now()),note:$('dg_note').value.trim()||null,src:old.src||'manual'};
+  if(!old.approx||$('dg_date').value!==old.date) delete rec.approx;
+  await DB.set(['drive','gifts',id||('g'+newId())],rec);
+  closeModal(); toast('Donation saved'); rerender();
+}
+function driveCostModal(id){
+  const x=id?((driveD().costs||{})[id]||{}):{what:'',amount:'',date:dstr(Date.now()),paidBy:'',note:''};
+  openModal(`<h3><button class="x" onclick="closeModal()">✕</button>${id?'Edit':'Add'} expense</h3>
+    ${_dIn('dc_what','What was it for',x.what,'placeholder="e.g. Santa outfit"')}
+    ${_dIn('dc_amt','Amount $',x.amount,'type="number" min="0" step="0.01" inputmode="decimal"')}
+    ${_dIn('dc_date','Date',x.date,'type="date"')}
+    ${_dIn('dc_paid','Paid by (optional)',x.paidBy||'')}
+    ${_dIn('dc_note','Note (optional)',x.note||'')}
+    <div style="height:10px"></div><button class="btn" onclick="driveSaveCost(${id?`'${id}'`:'null'})">Save</button>
+    ${id?`<div style="height:8px"></div><button class="btn red" onclick="driveDel('costs','${id}')">🗑 Delete this expense</button>`:''}`);
+}
+async function driveSaveCost(id){
+  const amount=Math.round((+$('dc_amt').value||0)*100)/100, what=$('dc_what').value.trim();
+  if(!what||amount<=0){ toast('Enter what it was for and the amount',1); return; }
+  await DB.set(['drive','costs',id||('c'+newId())],{what,amount,date:$('dc_date').value||dstr(Date.now()),
+    paidBy:$('dc_paid').value.trim()||null,note:$('dc_note').value.trim()||null});
+  closeModal(); toast('Expense saved'); rerender();
+}
+function driveGivenModal(id){
+  const x=id?((driveD().given||{})[id]||{}):{to:'',amount:'',date:dstr(Date.now()),foreignAmt:'',foreignCur:'USD',note:''};
+  openModal(`<h3><button class="x" onclick="closeModal()">✕</button>${id?'Edit':'Money given to someone in need'}</h3>
+    ${_dIn('dp_to','Who received it',x.to,'placeholder="Name"')}
+    ${_dIn('dp_amt','Amount given, in Canadian dollars $',x.amount,'type="number" min="0" step="0.01" inputmode="decimal"')}
+    <label>If it was converted to another currency (optional)</label>
+    <div class="rowbtns" style="margin-top:0"><input id="dp_famt" type="number" min="0" step="0.01" inputmode="decimal" placeholder="Amount paid out" value="${esc(x.foreignAmt??'')}" style="flex:2;min-width:0">
+      <select id="dp_fcur" style="flex:1;min-width:0">${['USD','EUR','GBP','Other'].map(m=>`<option ${x.foreignCur===m?'selected':''}>${m}</option>`).join('')}</select></div>
+    ${_dIn('dp_date','Date given',x.date,'type="date"')}
+    ${_dIn('dp_note','Note (optional — e.g. cash, how it was sent)',x.note||'')}
+    <div style="height:10px"></div><button class="btn" onclick="driveSaveGiven(${id?`'${id}'`:'null'})">Save</button>
+    ${id?`<div style="height:8px"></div><button class="btn red" onclick="driveDel('given','${id}')">🗑 Delete this</button>`:''}`);
+}
+async function driveSaveGiven(id){
+  const amount=Math.round((+$('dp_amt').value||0)*100)/100, to=$('dp_to').value.trim();
+  if(!to||amount<=0){ toast('Enter who received it and the amount',1); return; }
+  const fa=+$('dp_famt').value||0;
+  await DB.set(['drive','given',id||('p'+newId())],{to,amount,date:$('dp_date').value||dstr(Date.now()),
+    foreignAmt:fa>0?fa:null,foreignCur:fa>0?$('dp_fcur').value:null,note:$('dp_note').value.trim()||null});
+  closeModal(); toast('Saved'); rerender();
+}
+function driveDel(kind,id){
+  const x=(driveD()[kind]||{})[id]; if(!x) return;
+  pinConfirm('Delete this record ('+fmt(x.amount)+' — '+(x.name||x.what||x.to||'')+')? The totals will update.',
+    async()=>{ await DB.set(['drive',kind,id],null); toast('Deleted'); });
+}
+function driveCfgModal(){
+  const c=driveCfg();
+  openModal(`<h3><button class="x" onclick="closeModal()">✕</button>Food drive settings</h3>
+    ${_dIn('ds_name','Name',c.name)}
+    ${_dIn('ds_goal','Goal $',c.goal,'type="number" min="0" step="1"')}
+    ${_dIn('ds_dead','Closes on',c.deadline,'type="date"')}
+    ${_dIn('ds_fee','GoFundMe fee rate, % (used until the real payout is entered)',c.feeRate,'type="number" min="0" step="0.1"')}
+    ${_dIn('ds_pay','Actual GoFundMe payout received $ (leave blank until it has paid out everything)',c.payout===null?'':c.payout,'type="number" min="0" step="0.01"')}
+    <div style="height:10px"></div><button class="btn" onclick="driveSaveCfg()">Save settings</button>`);
+}
+async function driveSaveCfg(){
+  const cfg={name:$('ds_name').value.trim()||'Christmas Food Drive',goal:+$('ds_goal').value||5000,
+    deadline:$('ds_dead').value||'2026-12-13',feeRate:$('ds_fee').value===''?5.9:+$('ds_fee').value};
+  if($('ds_pay').value!=='') cfg.payout=+$('ds_pay').value;
+  await DB.set(['drive','cfg'],cfg);
+  closeModal(); toast('Settings saved'); rerender();
+}
+/* ---- GoFundMe import: paste "Name | amount | when" lines, newest first.
+        Safe to repeat — a donation already loaded is never added twice. ---- */
+function driveWhen(w){
+  const t=String(w||'').trim().toLowerCase(); let m;
+  if(/^\d{4}-\d{2}-\d{2}$/.test(t)) return {date:t,approx:false};
+  if((m=t.match(/^(\d+)\s*(h|hr|hrs|hour|hours)\b/))) return {date:dstr(Date.now()-(+m[1])*3600e3),approx:true};
+  if((m=t.match(/^(\d+)\s*d/))){ const d=new Date(); d.setHours(12,0,0,0); d.setDate(d.getDate()-(+m[1])); return {date:dstr(d.getTime()),approx:true}; }
+  return {date:dstr(Date.now()),approx:true};
+}
+function driveParse(text){
+  return String(text||'').split(/\r?\n/).map(l=>l.split(/\t|\|/).map(s=>s.trim())).map(p=>{
+    const amount=parseFloat(String(p[1]||'').replace(/[$,]/g,''));
+    if(!p[0]||!(amount>0)) return null;
+    return {name:/^anonymous$/i.test(p[0])?'Anonymous':p[0],amount,...driveWhen(p[2])};
+  }).filter(Boolean);
+}
+function driveImportModal(){
+  openModal(`<h3><button class="x" onclick="closeModal()">✕</button>Import GoFundMe donors</h3>
+    <p class="muted" style="margin-top:0">One donor per line: <b>Name | amount | when</b> — the page's own wording works (5 d, 19 hrs) or a date like 2026-11-25. Newest first, as GoFundMe lists them. Donors already loaded are skipped.</p>
+    <textarea id="di_text" rows="10" placeholder="Jane Smith | 100 | 3 d&#10;Anonymous | 50 | 4 hrs"></textarea>
+    <div style="height:10px"></div><button class="btn" onclick="driveImport()">Import</button>`);
+}
+async function driveImport(){
+  const rows=driveParse($('di_text').value);
+  if(!rows.length){ toast('Nothing to import — check the format',1); return; }
+  const have=driveD().gifts||{}, add={}, seen={};
+  let skipped=0;
+  rows.slice().reverse().forEach(r=>{            // oldest first, so repeat gifts keep stable numbers
+    const slug=r.name.toLowerCase().replace(/[^a-z0-9]+/g,'_').replace(/^_|_$/g,'')||'x';
+    const base='gfm_'+slug+'_'+Math.round(r.amount*100);
+    seen[base]=(seen[base]||0)+1;
+    const id=base+'_'+seen[base];
+    if(have[id]){ skipped++; return; }
+    add[id]={name:r.name,amount:Math.round(r.amount*100)/100,method:'GoFundMe',date:r.date,approx:r.approx,src:'gofundme'};
+  });
+  const n=Object.keys(add).length;
+  if(n) await DB.set(['drive','gifts'],{...have,...add});
+  closeModal(); toast(n+' added'+(skipped?', '+skipped+' already there':'')); rerender();
+}
+function driveCSV(){
+  const c=driveCalc(), rows=[['Section','Date','Who / what','How','Amount','Note']];
+  c.gifts.forEach(g=>rows.push(['Donation',g.date,g.name,g.method,g.amount,g.note||'']));
+  c.costs.forEach(x=>rows.push(['Expense',x.date,x.what,x.paidBy||'',-x.amount,x.note||'']));
+  c.outs.forEach(x=>rows.push(['Given out',x.date,x.to,x.foreignAmt?x.foreignAmt+' '+x.foreignCur:'',-x.amount,x.note||'']));
+  rows.push([],['Total raised','','','',c.raised],['GoFundMe fees','','',c.feeActual!==null?'actual':'estimated',-c.fee],
+    ['Expenses','','','',-c.spent],['Given out','','','',-c.given],['Left for the food bank','','','',c.net]);
+  dl('food-drive.csv',rows.map(r=>r.map(csvCell).join(',')).join('\n'));
+}
+
 function reorderHTML(){
   const low=[];
   itemsSorted().filter(([,i])=>!i.adhoc).forEach(([id,it])=>Object.keys(it.sizes||{}).sort(sizeSort).forEach(s=>{
