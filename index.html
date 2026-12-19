@@ -466,7 +466,7 @@
      projectId: "three-aces", appId: "1:1234:web:abcd"
    };
    ========================================================================== */
-const APP_VERSION = 'v3.38';
+const APP_VERSION = 'v3.39';
 const FIREBASE_CONFIG = {
   apiKey: "AIzaSyCLlwbfE4ZilKtY5AakOUOl_h7_0uP-VQw",
   authDomain: "three-aces.firebaseapp.com",
@@ -707,6 +707,7 @@ const DB = {
   },
   _persist(){ localStorage.setItem('threeaces', JSON.stringify(S)); },
   async set(path, val){          // path: array e.g. ['items', id, 'name']
+    if(realMe){ if(Date.now()-_vaToast>2500){ _vaToast=Date.now(); toast('View only — nothing is saved',1); } return; }
     if(CLOUD){
       const r=await _fx(_restUrl(path),{method: val===null?'DELETE':'PUT', body: val===null?undefined:JSON.stringify(val)});
       if(!r.ok){ toast(r.status===401||r.status===403?'Save refused — this phone is not signed in':'Save failed — check connection',1); throw new Error('save failed'); }
@@ -797,6 +798,15 @@ async function fileLoad(id){
 
 /* ============================== APP STATE ================================= */
 let me=null;            // current user id
+/* v3.39 — VIEW AS A MEMBER. An administrator can look at the app exactly as one member sees it,
+   to help over the phone. realMe holds the administrator's own id while that is going on, and
+   every write to the database is refused until they tap Exit, so nothing can be rung up,
+   recorded or changed as that member by accident. */
+let realMe=null, _vaToast=0;
+function startViewAs(id){ if(!isAdmin()||realMe||!S.users[id]) return;
+  realMe=me; me=id; cart=[]; cartBuyer=''; cartDisc=null; cartComp=null; memberUnlocked=false; view='sell'; rerender(); }
+function exitViewAs(){ if(!realMe) return; me=realMe; realMe=null; cart=[]; cartBuyer=''; cartDisc=null; cartComp=null;
+  view='admin'; adminTab='users'; rerender(); }
 let view='sell', adminTab='report', cart=[], selCat='All', payMethod='Cash', openItem=null, cartBuyer='';
 let picTab='supplies', picFilt='all', picWho='', picMemTab='mine';
 /* v3.20. `picOpen` is which bin drawers are open — deliberately NOT saved to
@@ -821,7 +831,13 @@ let picItemOpen={};
 const PAY_METHODS=['Cash','Interac','Pay Later'];
 const isTabSale=s=>s.payment==='Pay Later';
 const isDirectSale=s=>s.payment==='Interac';                 // straight to the club
-const isSellerCash=s=>!isTabSale(s)&&!isDirectSale(s);       // seller is holding it
+const isIouOpen=s=>s.payment==='IOU'&&!s.iouPaid;             // customer promised to pay later, nothing in anyone's hand yet
+const isSellerCash=s=>!isTabSale(s)&&!isDirectSale(s)&&!isIouOpen(s);   // seller is holding it (a paid IOU counts as cash from the day it was paid)
+const interacOn=()=>!!(S.settings&&S.settings.interacOn);   // off until the club has somewhere for Interac money to land
+const tillMethods=()=>['Cash'].concat(interacOn()?['Interac']:[],['IOU','Pay Later']);
+const PAYLBL=p=>p==='IOU'?'Customer pays later':p==='Pay Later'?(isAdmin()?'Member tab':'Put on my tab'):p;
+const payTxt=s=>s.payment==='IOU'?('Customer pays later — '+(s.customer||'?')+(s.iouPaid?' (paid '+new Date(s.iouPaid).toLocaleDateString('en-CA')+')':' (STILL OWING)')):s.payment;
+let cartCust='', cartNote='';
 let cartDisc=null;   // {type:'pct'|'amt', value:n} — volume discount on the current sale
 /* v3.21 — COMPLIMENTARY.
    The club has always done give-aways by typing a 100% volume discount. That works
@@ -841,6 +857,11 @@ const jsq=s=>esc(String(s??'').replace(/\\/g,'\\\\').replace(/'/g,"\\'"));
 const fmt=n=>'$'+(Math.round(n*100)/100||0).toLocaleString('en-CA',{minimumFractionDigits:2,maximumFractionDigits:2});
 const meU=()=>S.users[me];
 const isAdmin=()=>me && meU() && meU().role==='admin';
+/* v3.39 — the treasurer is the one administrator who takes in the club's cash. Vito is an
+   administrator and sees everything, but only the treasurer can record or delete money
+   received. Until one is chosen in Settings, every administrator can (as before). */
+const isTreasurer=()=>isAdmin() && (!(S.settings&&S.settings.treasurerId) || S.settings.treasurerId===me);
+const noTreasurer=()=>{ toast('Only the club treasurer records money received',1); };
 // Point of sale ("retail") — sells like a member, but gets the full Sales
 // screen: any date range, totals per sales group and a complete itemized
 // listing of what was sold. Still never sees costs, profit or the books.
@@ -1073,6 +1094,12 @@ function rerender(){
   $('appHeader').style.display='flex';
   $('nav').style.display='flex';
   $('chipName').textContent=meU().name;
+  { let vb=$('viewAsBar');
+    if(realMe){ if(!vb){ vb=document.createElement('div'); vb.id='viewAsBar';
+        vb.style.cssText='position:sticky;top:0;z-index:60;background:#8a5a00;color:#fff;padding:8px 12px;display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:14px';
+        document.body.insertBefore(vb,document.body.firstChild); }
+      vb.innerHTML='<span>👁 Viewing as <b>'+esc(meU().name)+'</b> — nothing is saved</span><button class="btn small" style="width:auto;margin:0" onclick="exitViewAs()">Exit</button>'; }
+    else if(vb) vb.remove(); }
   if(isAdmin() && !_ordTimer) ordersStart();
   renderNav();
   if(view==='mymoney' && !((meU().profitPct||0)>0) && !(tabDetail(meU().name).charged>0.005)) view='sell';
@@ -1124,7 +1151,7 @@ function pinKey(k){
     }
   }
 }
-function logout(){ me=null; cart=[]; cartBuyer=''; cartDisc=null; cartComp=null; memberUnlocked=false; sessionStorage.removeItem('ta_me'); rerender(); }
+function logout(){ me=null; realMe=null; cart=[]; cartBuyer=''; cartDisc=null; cartComp=null; memberUnlocked=false; sessionStorage.removeItem('ta_me'); rerender(); }
 
 // PC keyboard support on the login page: type digits (main row or number pad),
 // Backspace to erase, Esc/C to clear. Typing in the Name box is unaffected.
@@ -1266,7 +1293,7 @@ function openCart(){
     ${cartComp?`<p class="muted" style="margin:0 0 10px">There is no payment to take, so there is nothing to
       choose here. Nobody's tab is touched.</p>`:`<label>Payment</label>
     <div class="payrow">
-      ${PAY_METHODS.map(p=>`<button class="${payMethod===p?'on':''}" onclick="payMethod='${p}';openCart()">${p}</button>`).join('')}
+      ${tillMethods().map(p=>`<button class="${payMethod===p?'on':''}" onclick="payMethod='${p}';openCart()">${PAYLBL(p)}</button>`).join('')}
     </div>
     ${payMethod==='Interac'?`<p class="muted" style="margin:6px 0 0">Tapped or e-transferred straight to the club — you are not
       holding this money, so it never shows up as cash for you to hand in. Your profit share on it is paid back to you.</p>`:''}`}
@@ -1275,6 +1302,23 @@ function openCart(){
       // Cash / Interac is simply a record of who took it ("which member is purchasing this"),
       // because otherwise a cash member-price sale leaves no trace of who it went to.
       const memLine = cart.some(l=>l.member);
+      if(!cartComp && payMethod==='IOU'){
+        return `<label>Customer's name (required)</label>
+        <input id="iouCust" value="${esc(cartCust)}" oninput="cartCust=this.value" placeholder="Who is going to pay?">
+        <label>Note (why, and when they said they would pay)</label>
+        <input id="iouNote" value="${esc(cartNote)}" oninput="cartNote=this.value" placeholder="e.g. trusted friend, paying Tuesday">
+        <p class="muted" style="margin:6px 0 0">This stays on your screen as an open IOU. When they pay you, tap
+          <b>Customer paid</b> on it and it becomes cash you hand in to a club administrator.</p>
+        ${memLine?`<label>Which member is purchasing this? (required — member price)</label>
+        <select id="buyerSel" onchange="cartBuyer=this.value"><option value="">— pick the member —</option>
+        ${Object.values(S.users||{}).filter(u=>u.active!==false).map(u=>`<option ${cartBuyer===u.name?'selected':''}>${esc(u.name)}</option>`).join('')}</select>`:''}
+        <div style="height:10px"></div>`;
+      }
+      if(!cartComp && payMethod==='Pay Later' && !isAdmin()){
+        cartBuyer=meU().name;
+        return `<p class="muted" style="margin:6px 0 10px">This goes on <b>your own tab</b> (${esc(cartBuyer)}).
+          You pay the full price, with no profit share, when you settle up with a club administrator.</p>`;
+      }
       const lab = cartComp
         ? 'Who is this going to? (optional — leave blank if it went to the public)'
         : payMethod==='Pay Later'
@@ -1291,7 +1335,7 @@ function openCart(){
     })()}
     <button class="btn" onclick="checkout()">${cartComp?'🎁 Complete — Complimentary, collect nothing':'✓ Complete Sale — '+fmt(total)}</button>
     <div class="rowbtns"><button class="btn gray" onclick="closeModal()">Keep Selling</button>
-    <button class="btn red" onclick="cart=[];cartDisc=null;cartComp=null;cartBuyer='';memberUnlocked=false;closeModal();renderCartBar()">Cancel Sale</button></div>`);
+    <button class="btn red" onclick="cart=[];cartDisc=null;cartComp=null;cartBuyer='';cartCust='';cartNote='';memberUnlocked=false;closeModal();renderCartBar()">Cancel Sale</button></div>`);
 }
 /* v3.21 — the complimentary gate.
    Same shape as the member-price unlock: it says the number out loud, takes YOUR
@@ -1475,10 +1519,14 @@ function qty(i,d){
 let _busy=false;
 async function checkout(){
   if(_busy||!cart.length) return;
+  if(realMe){ toast('View only — nothing is saved',1); return; }
   // v3.21 — a complimentary collects nothing, so there is no debt and no member
   // price to attribute. It is always recorded as Cash of $0.00.
   if(cartComp) payMethod='Cash';
   if(!cartComp){
+    if(payMethod==='Pay Later' && !isAdmin()) cartBuyer=meU().name;
+    if(payMethod==='IOU' && !(cartCust||'').trim()){ toast('Enter the customer\u2019s name',1); return; }
+    if(payMethod==='Interac' && !interacOn()){ toast('Interac is switched off',1); return; }
     if(payMethod==='Pay Later' && !cartBuyer){ toast('Pick which member owes this',1); return; }
     // v3.18 — a member price has to be attributed to a member, whatever the payment type
     if(payMethod!=='Pay Later' && cart.some(l=>l.member) && !cartBuyer){
@@ -1496,8 +1544,11 @@ async function checkout(){
     }
     const u=meU();
     const {base, subtotal, discAmt, total}=discountedLines();
-    const sale={ts:Date.now(), sellerId:me, sellerName:u.name, sellerPct:u.profitPct||0,
+    const ownTab=(payMethod==='Pay Later' && cartBuyer===u.name);   // taking it yourself earns no profit share
+    const sale={ts:Date.now(), sellerId:me, sellerName:u.name, sellerPct:ownTab?0:(u.profitPct||0),
       payment:payMethod, buyer:cartBuyer||null,
+      customer:(payMethod==='IOU'&&!cartComp)?cartCust.trim():null,
+      note:(payMethod==='IOU'&&!cartComp&&cartNote.trim())?cartNote.trim():null,
       voided:false, eventName:(S.settings&&S.settings.eventName)||'',
       // v3.21 — a complimentary is its own record: who gave it away, when, and what
       // it was worth at the price the club would have charged.
@@ -1511,10 +1562,12 @@ async function checkout(){
     await DB.push(['sales'], sale);
     const msg = sale.comp
       ? 'Complimentary recorded — '+fmt(sale.comp.value)+' given away'+(sale.buyer?' to '+sale.buyer:'')
+      : sale.payment==='IOU'
+      ? 'IOU recorded — '+sale.customer+' owes '+fmt(sale.total)
       : sale.payment==='Pay Later'
       ? 'Sale recorded — '+fmt(sale.total)+' on '+sale.buyer+"'s tab"
       : 'Sale recorded — '+fmt(sale.total)+' '+sale.payment+(sale.buyer?' — '+sale.buyer:'');
-    cart=[]; cartBuyer=''; cartDisc=null; cartComp=null; payMethod='Cash'; memberUnlocked=false; closeModal(); renderCartBar();
+    cart=[]; cartBuyer=''; cartCust=''; cartNote=''; cartDisc=null; cartComp=null; payMethod='Cash'; memberUnlocked=false; closeModal(); renderCartBar();
     toast(msg);
   }finally{ _busy=false; }
 }
@@ -1597,6 +1650,7 @@ function slLabel(from,to){
 }
 function renderSales(){
   const [from,to]=slRange(), full=canReport();
+  if(!full || msMine){ renderMySales(); return; }   // v3.39 — everyone who sells gets their own sales screen
   let list=salesSorted().filter(([,s])=>s.ts>=from&&s.ts<=to);
   if(slWho==='mine') list=list.filter(([,s])=>s.sellerId===me);
   else if(slWho!=='all') list=list.filter(([,s])=>s.sellerName===slWho);
@@ -1613,6 +1667,7 @@ function renderSales(){
   $('salesTitle').textContent = full ? 'Sales' : 'Sales — Today';
 
   const controls = !full ? '' : `
+    <div class="rowbtns noprint" style="margin:0 0 8px"><button class="btn" onclick="msMine=true;rerender()">My sales &amp; cash I am holding</button></div>
     <div class="payrow noprint" style="flex-wrap:wrap;margin-bottom:6px">
       ${presets.map(([v,l])=>`<button class="${slPreset===v?'on':''}" style="flex:1 1 30%"
         onclick="slPreset='${v}';rerender()">${l}</button>`).join('')}
@@ -1771,7 +1826,7 @@ function renderSales(){
         · ${esc(s.sellerName)} ${s.voided?'<span class="voidtag">VOIDED</span>':''}${s.edited?' <span class="voidtag" style="color:var(--gold)">EDITED</span>':''}</span>
         <span>${fmt(sub)}${slGroup&&Math.abs(sub-s.total)>0.005?` <span class="muted">of ${fmt(s.total)}</span>`:''}</span></div>
       <div class="lines">${lines.map(l=>`${l.qty}× ${esc(l.item)} ${esc(l.size)}${l.member?' (member)':''}`).join(' · ')}
-        · ${s.comp?'<span class="compflag">🎁 COMPLIMENTARY</span>':esc(s.payment)}${s.buyer?(s.payment==='Pay Later'&&!s.comp?` — <b>${esc(s.buyer)} owes</b>`:` — <b>${esc(s.buyer)}</b>`):''}${s.comp?` · <b class="neg">${fmt(compValueOf(s))} given away</b> <span class="muted">(by ${esc(s.comp.by||s.sellerName)})</span>`:''}${s.discount&&!s.comp?` · <b class="neg">−${fmt(s.discount.amount)} discount</b> <span class="muted">(by ${esc(s.discount.by||s.sellerName)})</span>`:''}</div>
+        · ${s.comp?'<span class="compflag">🎁 COMPLIMENTARY</span>':esc(payTxt(s))}${s.buyer?(s.payment==='Pay Later'&&!s.comp?` — <b>${esc(s.buyer)} owes</b>`:` — <b>${esc(s.buyer)}</b>`):''}${s.comp?` · <b class="neg">${fmt(compValueOf(s))} given away</b> <span class="muted">(by ${esc(s.comp.by||s.sellerName)})</span>`:''}${s.discount&&!s.comp?` · <b class="neg">−${fmt(s.discount.amount)} discount</b> <span class="muted">(by ${esc(s.discount.by||s.sellerName)})</span>`:''}</div>
       <div class="lines muted">${[...new Set(lines.map(lineGroup))].map(g=>GRP_LABEL[g]).join(' · ')}</div>
       ${s.edited&&s.edited.movedFrom?`<div class="lines muted">📅 Back-dated from ${new Date(s.edited.movedFrom).toLocaleString('en-CA')} by ${esc(s.edited.by||'')}</div>`:''}
       ${s.note?`<div class="lines" style="color:var(--gold)">📝 ${esc(s.note)}</div>`:''}
@@ -2514,7 +2569,7 @@ function evCalc(ev){
   // it, and the books have always counted a sale on the day it was made — but it
   // is flagged, because "did the day make money" and "is the money here" are two
   // different questions and the second one is the one that bites.
-  const onTab=sum(sales.filter(x=>x.s.payment==='Pay Later'),x=>x.s.total);
+  const onTab=sum(sales.filter(x=>x.s.payment==='Pay Later'||isIouOpen(x.s)),x=>x.s.total);
   const cogs=Math.round(sales.reduce((a,x)=>a+(x.s.lines||[])
     .reduce((b,l)=>b+(l.cost||0)*(l.qty||0),0),0)*100)/100;
   const spent=sum(exps), spentInk=sum(expInk);
@@ -3558,6 +3613,11 @@ function attMonthEditor(month){
   const marks=Y.marks||{}, note=(Y.notes||{})['m'+month]||'';
   const minute=(Y.minutes||{})['m'+month]||'', per=(Y.mnotes||{})['m'+month]||{};
   openModal(`<h3><button class="x" onclick="closeModal()">✕</button>${MONTHS[month-1]} ${attYear} — meeting</h3>
+    <div class="card" style="margin:0 0 12px;display:flex;justify-content:space-between;align-items:center;gap:8px">
+      <div><div class="muted" style="font-size:12px">Meeting date</div>
+        <b>${meetDate(attYear,month).toLocaleDateString('en-CA',{weekday:'long',month:'long',day:'numeric'})}</b>
+        ${((Y.mdates||{})['m'+month])?' <span class="memberflag">changed</span>':''}</div>
+      <button class="btn small gray" onclick="closeModal();attMeetEdit(${month})">📅 Change date</button></div>
     <label>📝 What was covered at this meeting</label>
     <textarea id="attMin" rows="5" placeholder="e.g. Picnic wrap-up — $4,000 in sponsors secured. Voted to buy new bocce mats. Next year's dinner set for the second Saturday of November.">${esc(minute)}</textarea>
     <p class="muted" style="margin:4px 0 0">Anyone marked <b>A</b> or <b>AN</b> below sees this on their own Club tab, so they know what they missed. Everyone else's reason for being away stays private to you.</p>
@@ -3960,6 +4020,99 @@ function myRange(){
   if(myPreset==='month') return [new Date(now.getFullYear(),now.getMonth(),1).getTime(), Date.now()];
   if(myPreset==='year') return [new Date(now.getFullYear(),0,1).getTime(), Date.now()];
   return [0, Date.now()];   // all time
+}
+/* v3.39 — MY SALES. What every member who sells sees on the Sales tab: what they
+   sold, what they keep, what they still owe the club, and what has been handed in.
+   Handovers are recorded as one lump sum, so they are matched to the OLDEST cash
+   sales first to put a "Handed in" or "To hand in" tag on each one.              */
+let msPreset='month', msFrom=null, msTo=null, msAll=false, msMine=false;
+function msRange(){
+  const now=new Date(), t0=()=>new Date(now.getFullYear(),now.getMonth(),now.getDate()).getTime();
+  if(msPreset==='custom') return [msFrom??t0(), msTo??(t0()+86400000-1)];
+  if(msPreset==='today') return [t0(), t0()+86400000-1];
+  if(msPreset==='week'){ const d=new Date(); const dow=(d.getDay()+6)%7; d.setHours(0,0,0,0); d.setDate(d.getDate()-dow); return [d.getTime(), Date.now()]; }
+  if(msPreset==='month') return [new Date(now.getFullYear(),now.getMonth(),1).getTime(), Date.now()];
+  if(msPreset==='year') return [new Date(now.getFullYear(),0,1).getTime(), Date.now()];
+  return [0, Date.now()];
+}
+function renderMySales(){
+  const u=meU(), myName=u.name; let [from,to]=msRange();
+  if(msPreset==='all'){ from=Math.min(Date.now(),...salesSorted().filter(([,x])=>x.sellerId===me).map(([,x])=>x.ts)); }
+  $('salesTitle').textContent='My sales';
+  const shareOf=s=>{ const prof=(s.lines||[]).reduce((a,l)=>a+(l.price-l.cost)*l.qty,0); return prof*(s.sellerPct||0)/100; };
+  const mine=salesSorted().filter(([,s])=>!s.voided && s.sellerId===me);          // newest first
+  // hand-ins matched oldest-first against the cash the seller owes on each cash sale
+  let handed=0;
+  Object.values(S.payments||{}).forEach(p=>{ if(p.from===myName && p.kind!=='payout' && p.kind!=='tab') handed+=p.amount; });
+  const tag={}; let pool=handed, holding=0;
+  mine.filter(([,s])=>isSellerCash(s)).slice().reverse().forEach(([id,s])=>{
+    const net=Math.round((s.total-shareOf(s))*100)/100;
+    if(pool>=net-0.005){ tag[id]='in'; pool-=net; }
+    else { tag[id]=(pool>0.005?'part:'+(Math.round((net-pool)*100)/100):'out'); holding+=net-Math.max(0,pool); pool=0; }
+  });
+  holding=Math.round(holding*100)/100;
+  const ious=mine.filter(([,s])=>isIouOpen(s)), iouTotal=ious.reduce((a,[,s])=>a+s.total,0);
+  const myTab=tabDetail(myName);
+  const inRange=mine.filter(([,s])=>s.ts>=from&&s.ts<=to);
+  let sold=0, keep=0; inRange.forEach(([,s])=>{ sold+=s.total; keep+=shareOf(s); });
+  const shown=msAll?inRange:inRange.slice(0,5);
+  const presets=[['today','Today'],['week','This week'],['month','This month'],['year','This year'],['all','All time']];
+  const badge=(id,s)=>{
+    if(isIouOpen(s)) return `<span class="memberflag" style="color:var(--gold)">CUSTOMER OWES YOU</span>`;
+    if(isTabSale(s)) return `<span class="memberflag">ON A TAB</span>`;
+    if(isDirectSale(s)) return `<span class="memberflag">PAID TO THE CLUB</span>`;
+    if(tag[id]==='in') return `<span class="memberflag" style="color:var(--green)">HANDED IN</span>`;
+    if((tag[id]||'').startsWith('part:')) return `<span class="memberflag" style="color:var(--red)">${fmt(+tag[id].slice(5))} STILL TO HAND IN</span>`;
+    return `<span class="memberflag" style="color:var(--red)">TO HAND IN</span>`;
+  };
+  $('salesList').innerHTML = printHead('My Sales — '+esc(myName), dstr(from)+' to '+dstr(to)) + `
+    ${canReport()?`<div class="rowbtns noprint" style="margin:0 0 8px"><button class="btn gray" onclick="msMine=false;rerender()">← Everyone's sales</button></div>`:''}
+    <div class="statgrid">
+      <div class="stat ${holding>0.005?'red':'green'}"><div class="v">${fmt(holding)}</div>
+        <div class="l">${holding>0.005?'Cash you are holding for the club — hand it to a club administrator':'Nothing to hand in'}</div></div>
+      ${ious.length?`<div class="stat gold"><div class="v">${fmt(iouTotal)}</div><div class="l">Open IOUs (${ious.length}) — customers who still owe</div></div>`:''}
+      ${myTab.owes>0.005?`<div class="stat red"><div class="v">${fmt(myTab.owes)}</div><div class="l">Your own tab — what you took and still owe</div></div>`:''}
+    </div>
+    ${ious.length?`<h2>Open IOUs</h2>`+ious.map(([id,s])=>`<div class="card salecard">
+      <div class="hd"><span>${esc(s.customer||'?')} · ${new Date(s.ts).toLocaleDateString('en-CA')}</span><span>${fmt(s.total)}</span></div>
+      <div class="lines">${(s.lines||[]).map(l=>`${l.qty}× ${esc(l.item)} ${esc(l.size)}`).join(' · ')}</div>
+      ${s.note?`<div class="lines" style="color:var(--gold)">📝 ${esc(s.note)}</div>`:''}
+      <div class="rowbtns noprint"><button class="btn small" onclick="iouMarkPaid('${id}')">✓ Customer paid</button></div></div>`).join(''):''}
+    <h2>Pick the dates</h2>
+    <div class="payrow noprint" style="flex-wrap:wrap">
+      ${presets.map(([v,l])=>`<button class="${msPreset===v?'on':''}" style="flex:1 1 28%" onclick="msPreset='${v}';rerender()">${l}</button>`).join('')}
+    </div>
+    <div class="rowbtns noprint" style="margin:0 0 12px">
+      <input type="date" value="${dstr(from)}" onchange="msPreset='custom';msFrom=new Date(this.value+'T00:00').getTime();rerender()">
+      <input type="date" value="${dstr(to)}" onchange="msPreset='custom';msTo=new Date(this.value+'T23:59:59').getTime();rerender()">
+    </div>
+    <div class="statgrid">
+      <div class="stat"><div class="v">${fmt(sold)}</div><div class="l">You sold (${inRange.length} sale${inRange.length===1?'':'s'})</div></div>
+      <div class="stat gold"><div class="v">${fmt(keep)}</div><div class="l">You keep (${u.profitPct||0}% of profit)</div></div>
+      <div class="stat green"><div class="v">${fmt(sold-keep)}</div><div class="l">Goes to the club</div></div>
+      <div class="stat"><div class="v">${fmt(handed)}</div><div class="l">Handed in so far (all time)</div></div>
+    </div>
+    <h2>${msAll?'Every sale in this period':'Your '+Math.min(5,inRange.length)+' most recent sales'}</h2>
+    ${shown.map(([id,s])=>`<div class="card salecard">
+      <div class="hd"><span>${new Date(s.ts).toLocaleDateString('en-CA')} ${new Date(s.ts).toLocaleTimeString([],{hour:'numeric',minute:'2-digit'})}</span><span>${fmt(s.total)}</span></div>
+      <div class="lines">${(s.lines||[]).map(l=>`${l.qty}× ${esc(l.item)} ${esc(l.size)}`).join(' · ')} · ${esc(payTxt(s))}${s.buyer?' — '+esc(s.buyer):''}</div>
+      <div class="lines" style="margin-top:4px">You keep <b class="goldtxt">${fmt(shareOf(s))}</b> · club gets <b class="pos">${fmt(s.total-shareOf(s))}</b> ${badge(id,s)}</div>
+    </div>`).join('')||'<div class="empty">No sales in this period.</div>'}
+    ${inRange.length>5?`<button class="btn gray noprint" onclick="msAll=!msAll;rerender()">${msAll?'Show only the 5 most recent':'Show all '+inRange.length+' sales'}</button>`:''}
+    <p class="muted">Only the club treasurer can record that your cash was handed in. This screen updates on its own when they do.</p>
+    <button class="btn gray noprint" style="margin-top:8px" onclick="window.print()">🖨 Print / Save as PDF</button>`;
+}
+function iouMarkPaid(id){
+  const s=(S.sales||{})[id]; if(!s||s.iouPaid) return;
+  if(!isAdmin() && s.sellerId!==me){ toast('Only the seller or an administrator can do this',1); return; }
+  pinConfirm((s.customer||'The customer')+' has paid you '+fmt(s.total)+' in cash? It becomes cash you hand in to a club administrator.',
+    async()=>{ await DB.set(['sales',id,'iouPaid'],Date.now()); toast('Marked paid — now cash to hand in'); rerender(); });
+}
+function receiveCash(name,amt){
+  if(!isTreasurer()) return noTreasurer();
+  pinConfirm('Record '+fmt(amt)+' received from '+name+', dated today?',
+    async()=>{ await DB.push(['payments'],{ts:Date.now(), kind:'handover', from:name, amount:Math.round(amt*100)/100, note:'', by:meU().name});
+      toast('Recorded — '+fmt(amt)+' from '+name); rerender(); });
 }
 function renderMyMoney(){
   const u=meU(), myName=u.name;
@@ -4825,8 +4978,27 @@ function moneyHTML(){
        <button class="btn gray" onclick="fixShareModal('${m.id}')">⟳ ${esc(m.name)} — ${m.n} sale${m.n===1?'':'s'}
          recorded at ${m.pcts.map(p=>p+'%').join(' / ')}, settings now say ${m.now}%</button></div>`).join('')}
    </div>`:''}
+   ${(()=>{ // v3.39 — one table: who owes the club what, all three ways
+     const who={}; const w=n=>who[n]=who[n]||{cash:0,iou:0,tab:0,ious:0};
+     Object.entries(bal).forEach(([n,e])=>{ const b=e.collected-e.keeps-e.received; if(b>0.005) w(n).cash=b; });
+     salesSorted().filter(([,x])=>!x.voided&&isIouOpen(x)).forEach(([,x])=>{ const o=w(x.sellerName); o.iou+=x.total-shareOf(x); o.ious++; });
+     Object.entries(tabs).forEach(([n,e])=>{ const b=e.charged-e.paid; if(b>0.005) w(n).tab=b; });
+     const rows=Object.entries(who).sort((a,b)=>(b[1].cash+b[1].iou+b[1].tab)-(a[1].cash+a[1].iou+a[1].tab));
+     if(!rows.length) return '<h2>Who owes the club</h2><div class="card"><div class="empty">Nobody owes the club anything right now.</div></div>';
+     const T=k=>rows.reduce((a,[,o])=>a+o[k],0);
+     return `<h2>Who owes the club</h2>
+     <p class="muted noprint" style="margin:0 0 8px">Every amount here is <b>the club's part</b>, after the seller's own profit share is taken out. <b>Cash held</b> = collected and not handed in yet. <b>IOUs</b> = customers who still owe that seller (not cash yet). <b>Own tab</b> = what the member took for themselves. <b>Owes club</b> = all three added up.</p>
+     <div class="card scrollx"><table>
+       <tr><th>Member</th><th class="r">Cash held</th><th class="r">IOUs</th><th class="r">Own tab</th><th class="r">Owes club</th></tr>
+       ${rows.map(([n,o])=>`<tr><td><b>${esc(n)}</b></td>
+         <td class="r ${o.cash>0.005?'neg':''}">${o.cash>0.005?fmt(o.cash):'—'}</td>
+         <td class="r ${o.iou>0.005?'goldtxt':''}">${o.iou>0.005?fmt(o.iou)+' <span class="muted">('+o.ious+')</span>':'—'}</td>
+         <td class="r ${o.tab>0.005?'neg':''}">${o.tab>0.005?fmt(o.tab):'—'}</td>
+         <td class="r neg"><b>${fmt(o.cash+o.iou+o.tab)}</b></td></tr>`).join('')}
+       <tr class="totrow"><td><b>Total</b></td><td class="r"><b>${fmt(T('cash'))}</b></td><td class="r"><b>${fmt(T('iou'))}</b></td><td class="r"><b>${fmt(T('tab'))}</b></td><td class="r neg"><b>${fmt(T('cash')+T('iou')+T('tab'))}</b></td></tr>
+     </table></div>`; })()}
    <h2>Sellers — cash to hand in</h2>
-   <div class="card"><table>
+   <div class="card scrollx"><table>
     <tr><th>Member</th><th class="r">Collected</th><th class="r">Keeps</th><th class="r">Owes club</th><th class="r">Paid in</th><th class="r">Balance</th></tr>
     ${Object.entries(bal).map(([n,e])=>{
       const owes=e.collected-e.keeps, b=owes-e.received;
@@ -4835,9 +5007,23 @@ function moneyHTML(){
           onclick="fixShareModal('${mm.id}')">⚠ SHARE</span>`:''}</td>
         <td class="r">${fmt(e.collected)}</td><td class="r goldtxt">${fmt(e.keeps)}</td>
         <td class="r">${fmt(owes)}</td><td class="r pos">${fmt(e.received)}</td>
-        <td class="r ${b>0.005?'neg':'pos'}"><b>${fmt(b)}</b></td></tr>`;}).join('')
+        <td class="r ${b>0.005?'neg':'pos'}"><b>${fmt(b)}</b></td></tr>
+      ${b>0.005&&isTreasurer()?`<tr class="noprint"><td colspan="6" style="text-align:right;padding-top:0"><button class="btn small" onclick="receiveCash('${esc(n).replace(/'/g,"\\'")}',${Math.round(b*100)/100})">✓ Received ${fmt(b)} from ${esc(n)}</button></td></tr>`:''}`;}).join('')
       ||'<tr><td colspan="6" class="empty">No cash sales or hand-ins yet.</td></tr>'}
    </table></div>
+   ${(()=>{ const ious=salesSorted().filter(([,s])=>!s.voided&&isIouOpen(s)).reverse();
+     if(!ious.length) return '';
+     return `<h2>Open IOUs — customers who still owe</h2>
+     <p class="muted noprint" style="margin:0 0 8px">Rung up as "customer pays later". Not cash anyone is holding yet. When the seller collects it they tap
+       "Customer paid" and it joins their cash to hand in.</p>
+     <div class="card"><table>
+      <tr><th>Customer</th><th>Sold by</th><th class="r">Days</th><th class="r">Owes</th></tr>
+      ${ious.map(([id,s])=>`<tr><td><b>${esc(s.customer||'?')}</b>${s.note?`<div class="muted">📝 ${esc(s.note)}</div>`:''}
+        <div class="muted">${new Date(s.ts).toLocaleDateString('en-CA')}</div></td>
+        <td>${esc(s.sellerName)}</td><td class="r">${Math.floor((Date.now()-s.ts)/86400000)}</td>
+        <td class="r neg"><b>${fmt(s.total)}</b></td></tr>`).join('')}
+      <tr class="totrow"><td colspan="3"><b>Total open</b></td><td class="r neg"><b>${fmt(ious.reduce((a,[,s])=>a+s.total,0))}</b></td></tr>
+     </table></div>`; })()}
    <h2>Member tabs — pay later</h2>
    <p class="muted noprint" style="margin:0 0 8px">Biggest debt first. Tap a name to see exactly what they took,
      line by line, and to mark a payment against it.</p>
@@ -4880,6 +5066,7 @@ function moneyHTML(){
    <button class="btn gray noprint" style="margin-top:8px" onclick="window.print()">🖨 Print / Save as PDF</button>`;
 }
 function recordPayment(){
+  if(!isTreasurer()) return noTreasurer();
   const names=[...new Set([
     ...Object.values(S.users||{}).map(u=>u.name),
     ...salesSorted().map(([,s])=>s.sellerName),
@@ -4914,6 +5101,7 @@ function mpKindChange(){
   $('mp_miscHelp').style.display = misc?'block':'none';
 }
 async function savePayment(){
+  if(!isTreasurer()) return noTreasurer();
   const amt=+$('mp_amt').value||0;
   if(amt<=0){ toast('Enter an amount',1); return; }
   const d=$('mp_date').value;
@@ -4923,6 +5111,7 @@ async function savePayment(){
   closeModal(); toast('Payment recorded'); rerender();
 }
 function delPayment(id){
+  if(!isTreasurer()) return noTreasurer();
   const p=(S.payments||{})[id]; if(!p) return;
   pinConfirm('Delete this record of '+fmt(p.amount)+' from '+(p.from||'—')
     +(p.note?' ("'+p.note+'")':'')+', logged on '+new Date(p.ts).toLocaleDateString('en-CA')
@@ -5456,7 +5645,9 @@ function usersHTML(){
        onclick="editUser('${id}')">
        <div><b>${esc(u.name)}</b>
         <div class="muted">${u.role==='admin'?'⭐ Admin — full access':u.role==='retail'?'🛒 Point of sale — sells + full sales reporting':'Club member — sales only'} · keeps ${u.profitPct||0}% of profit${u.active===false?' · disabled':''}</div></div>
-       <div class="goldtxt">edit ›</div></div>`).join('');
+       <div style="display:flex;flex-direction:column;gap:6px;align-items:flex-end">
+         ${(u.active!==false&&id!==me)?`<button class="btn small gray" style="width:auto;margin:0" onclick="event.stopPropagation();startViewAs('${id}')">👁 View as</button>`:''}
+         <span class="goldtxt">edit ›</span></div></div>`).join('');
 }
 function editUser(id){
   const u=id? S.users[id] : {name:'',pin:'',role:'seller',profitPct:0,active:true};
@@ -5619,6 +5810,15 @@ function settingsHTML(){
       <div class="s">If off, only admins can apply the member price. Note: the member price a seller sees IS the cost of that item.</div></div>
       <button class="toggle ${st.allowMemberSales!==false?'on':''}"
         onclick="DB.set(['settings','allowMemberSales'],!this.classList.contains('on'))"></button></div>
+    <label>Club treasurer (the one administrator who takes in the club's cash)</label>
+    <select onchange="DB.set(['settings','treasurerId'],this.value)">
+      <option value="">Any administrator (no treasurer chosen)</option>
+      ${Object.entries(S.users||{}).filter(([,u])=>u.role==='admin').map(([id,u])=>`<option value="${id}" ${st.treasurerId===id?'selected':''}>${esc(u.name)}</option>`).join('')}
+    </select>
+    <div class="switchrow"><div><div class="t">Interac / Square payments</div>
+      <div class="s">${interacOn()?'ON — Interac shows at the till. The money goes straight to the club, so nobody hands it in.':'OFF — the club has no account for it yet, so Interac is hidden at the till. Turn it on when it is ready.'}</div></div>
+      <button class="toggle ${interacOn()?'on':''}"
+        onclick="DB.set(['settings','interacOn'],!this.classList.contains('on'))"></button></div>
     </div>
     <div class="card">
     <div class="switchrow"><div><div class="t">Club records — Books, Attendance &amp; the members' Club tab</div>
@@ -5822,6 +6022,7 @@ function dataHTML(){
 }
 let _pcFn=null;
 function pinConfirm(msg, fn){
+  if(realMe){ toast('View only — nothing is saved',1); return; }
   _pcFn=fn;
   openModal(`<h3><button class="x" onclick="closeModal()">✕</button>⚠ ${isAdmin()?'Admin PIN required':'PIN required'}</h3>
     <p class="muted">${esc(msg)}</p>
