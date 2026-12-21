@@ -466,7 +466,7 @@
      projectId: "three-aces", appId: "1:1234:web:abcd"
    };
    ========================================================================== */
-const APP_VERSION = 'v3.39';
+const APP_VERSION = 'v3.40';
 const FIREBASE_CONFIG = {
   apiKey: "AIzaSyCLlwbfE4ZilKtY5AakOUOl_h7_0uP-VQw",
   authDomain: "three-aces.firebaseapp.com",
@@ -4025,7 +4025,7 @@ function myRange(){
    sold, what they keep, what they still owe the club, and what has been handed in.
    Handovers are recorded as one lump sum, so they are matched to the OLDEST cash
    sales first to put a "Handed in" or "To hand in" tag on each one.              */
-let msPreset='month', msFrom=null, msTo=null, msAll=false, msMine=false;
+let msPreset='month', msFrom=null, msTo=null, msAll=false, msMine=true;
 function msRange(){
   const now=new Date(), t0=()=>new Date(now.getFullYear(),now.getMonth(),now.getDate()).getTime();
   if(msPreset==='custom') return [msFrom??t0(), msTo??(t0()+86400000-1)];
@@ -4116,81 +4116,49 @@ function receiveCash(name,amt){
 }
 function renderMyMoney(){
   const u=meU(), myName=u.name;
-  const [from,to]=myRange();
-  const shareOf=s=>{ const prof=s.lines.reduce((a,l)=>a+(l.price-l.cost)*l.qty,0);
-    return prof*(s.sellerPct||0)/100; };
+  const shareOf=s=>{ const prof=(s.lines||[]).reduce((a,l)=>a+(l.price-l.cost)*l.qty,0); return prof*(s.sellerPct||0)/100; };
   const mySales=salesSorted().map(([,s])=>s).filter(s=>!s.voided && s.sellerId===me);
-  const inRange=mySales.filter(s=>s.ts>=from && s.ts<=to);
-  let sold=0, keep=0;
-  inRange.forEach(s=>{ sold+=s.total; keep+=shareOf(s); });
-  // all-time settlement
   const cash=mySales.filter(isSellerCash);
-  // Pay-later AND Interac: the club ends up with the whole amount, so the share
-  // owed to me comes back out of the club, not out of cash in my pocket.
   const later=mySales.filter(s=>isTabSale(s)||isDirectSale(s));
-  const interacC=mySales.filter(isDirectSale).reduce((a,s)=>a+s.total,0);
-  const cashC=cash.reduce((a,s)=>a+s.total,0);
-  const cashK=cash.reduce((a,s)=>a+shareOf(s),0);
+  const cashC=cash.reduce((a,s)=>a+s.total,0), cashK=cash.reduce((a,s)=>a+shareOf(s),0);
   const laterK=later.reduce((a,s)=>a+shareOf(s),0);
-  let handed=0, paidOut=0;
+  const keepAll=mySales.reduce((a,s)=>a+shareOf(s),0);
+  const ious=mySales.filter(isIouOpen), iouShare=ious.reduce((a,s)=>a+shareOf(s),0), iouClub=ious.reduce((a,s)=>a+s.total-shareOf(s),0);
+  let handed=0, paidOut=0; const hist=[];
   Object.values(S.payments||{}).forEach(p=>{
     if(p.from!==myName) return;
-    if(p.kind==='payout') paidOut+=p.amount;
-    else if(p.kind!=='tab') handed+=p.amount;
+    if(p.kind==='payout'){ paidOut+=p.amount; hist.push(p); }
+    else if(p.kind!=='tab'){ handed+=p.amount; hist.push(p); }
   });
-  const oweClub=cashC-cashK-handed;
-  const clubOwes=laterK-paidOut;
-  const presets=[['today','Today'],['week','This week'],['month','This month'],['year','This year'],['all','All time']];
+  hist.sort((a,b)=>b.ts-a.ts);
+  const holding=Math.max(0,Math.round((cashC-cashK-handed)*100)/100);
+  const clubOwes=Math.max(0,Math.round((laterK-paidOut)*100)/100);
+  const hasShare=keepAll>0.005||paidOut>0.005;
   const myTab=tabDetail(myName);
   const tabBlock = (myTab.charged>0.005||myTab.pays.length) ? `
-    <h2>🧾 My tab — what I took on pay-later</h2>
-    ${tabDetailHTML(myName, isAdmin())}
-    <div style="height:6px"></div>` : '';
-  if(!(u.profitPct||0) && tabBlock){
-    // this member is here only for their tab — show it and nothing else
-    $('myMoneyBody').innerHTML = printHead('My Tab — '+esc(myName),'All-time') + tabBlock;
-    return;
-  }
-  $('myMoneyBody').innerHTML= printHead('My Sales & Earnings — '+esc(myName), dstr(from)+' to '+dstr(to)) +
-    tabBlock + `
-    <h2>My sales &amp; earnings</h2>
-    <div class="payrow noprint" style="flex-wrap:wrap">
-      ${presets.map(([v,l])=>`<button class="${myPreset===v?'on':''}" style="flex:1 1 28%"
-        onclick="myPreset='${v}';rerender()">${l}</button>`).join('')}
-    </div>
-    <div class="rowbtns noprint" style="margin:0 0 12px">
-      <input type="date" value="${dstr(from)}" onchange="myPreset='custom';myFrom=new Date(this.value+'T00:00').getTime();rerender()">
-      <input type="date" value="${dstr(to)}" onchange="myPreset='custom';myTo=new Date(this.value+'T23:59:59').getTime();rerender()">
-    </div>
+    <h2>🧾 My tab — what I took for myself</h2>
+    ${tabDetailHTML(myName, isAdmin())}` : '';
+  $('myMoneyBody').innerHTML = printHead('My Money — '+esc(myName),'All-time') + `
+    <h2>My money</h2>
     <div class="statgrid">
-      <div class="stat"><div class="v">${fmt(sold)}</div><div class="l">You sold (${inRange.length} sales)</div></div>
-      <div class="stat gold"><div class="v">${fmt(keep)}</div><div class="l">You keep (your ${u.profitPct||0}% of profit)</div></div>
-      <div class="stat green"><div class="v">${fmt(sold-keep)}</div><div class="l">Goes to the club</div></div>
+      <div class="stat ${holding>0.005?'red':'green'}"><div class="v">${fmt(holding)}</div><div class="l">${holding>0.005?'Cash you are holding for the club — hand it to a club administrator':'Nothing to hand in'}</div></div>
+      <div class="stat gold"><div class="v">${fmt(iouClub)}</div><div class="l">Open IOUs — customers who still owe you (${ious.length})</div></div>
+      ${hasShare?`<div class="stat"><div class="v">${fmt(keepAll)}</div><div class="l">Your share of profit, all time</div></div>
+      <div class="stat"><div class="v">${fmt(clubOwes)}</div><div class="l">The club still owes you</div></div>`:''}
     </div>
-    <h2>Settling up (all-time, not just the dates above)</h2>
-    <div class="card"><table>
-      <tr><td>Cash sales you collected</td><td class="r">${fmt(cashC)}</td></tr>
-      <tr><td>− your share kept</td><td class="r goldtxt">${fmt(cashK)}</td></tr>
-      <tr><td>− already handed to the club</td><td class="r pos">${fmt(handed)}</td></tr>
-      <tr><td><b>Still to hand in to the club</b></td><td class="r ${oweClub>0.005?'neg':'pos'}"><b>${fmt(Math.max(0,oweClub))}</b></td></tr>
-      ${interacC>0.005?`<tr><td class="muted">Interac / Square you took (${fmt(interacC)}) went straight to the club — not yours to hand in</td><td class="r muted">—</td></tr>`:''}
-    </table></div>
-    ${(laterK>0.005||paidOut>0.005)?`<div class="card"><table>
-      <tr><td>Your share from Pay-Later &amp; Interac sales (the club collects those in full)</td><td class="r goldtxt">${fmt(laterK)}</td></tr>
-      <tr><td>− already paid out to you</td><td class="r pos">${fmt(paidOut)}</td></tr>
-      <tr><td><b>Club still owes you</b></td><td class="r ${clubOwes>0.005?'goldtxt':'pos'}"><b>${fmt(Math.max(0,clubOwes))}</b></td></tr>
+    <div class="rowbtns noprint" style="margin:6px 0 12px"><button class="btn" onclick="msMine=true;go('sales')">See my sales &amp; what is handed in</button></div>
+    ${hasShare?`<h2>My profit share (my cut)</h2><div class="card"><table>
+      <tr><td><b>Profit share earned, all time</b></td><td class="r goldtxt"><b>${fmt(keepAll)}</b></td></tr>
+      <tr><td>Already yours: kept out of the cash you collected</td><td class="r pos">${fmt(cashK)}</td></tr>
+      <tr><td>Already yours: paid out to you by the club</td><td class="r pos">${fmt(paidOut)}</td></tr>
+      ${iouShare>0.005?`<tr><td>Waiting on open IOUs (yours once the customer pays)</td><td class="r muted">${fmt(iouShare)}</td></tr>`:''}
+      <tr><td><b>Still owed to you by the club</b></td><td class="r ${clubOwes>0.005?'goldtxt':'pos'}"><b>${fmt(clubOwes)}</b></td></tr>
     </table></div>`:''}
-    <p class="muted">When you hand money in (or get paid your share), an Administrator records it on the Money screen with the date it actually happened — these numbers update automatically.</p>
-    <h2>Each sale in this period</h2>
-    ${inRange.map(s=>`<div class="card salecard">
-      <div class="hd"><span>${new Date(s.ts).toLocaleDateString('en-CA')}
-        ${new Date(s.ts).toLocaleTimeString([],{hour:'numeric',minute:'2-digit'})}</span><span>${fmt(s.total)}</span></div>
-      <div class="lines">${s.lines.map(l=>`${l.qty}× ${esc(l.item)} ${esc(l.size)}`).join(' · ')}
-        · ${esc(s.payment)}${s.buyer?' — '+esc(s.buyer):''}</div>
-      <div class="lines" style="margin-top:4px">You keep <b class="goldtxt">${fmt(shareOf(s))}</b> ·
-        club gets <b class="pos">${fmt(s.total-shareOf(s))}</b>${(isTabSale(s)||isDirectSale(s))?' <span class="memberflag">CLUB COLLECTS — YOUR SHARE OWED TO YOU</span>':''}</div>
-    </div>`).join('') || '<div class="empty">No sales in this period.</div>'}
-    <button class="btn gray noprint" style="margin-top:8px" onclick="window.print()">🖨 Print / Save as PDF</button>`;
+    <h2>Cash I have handed in</h2>
+    ${hist.length?`<div class="card"><table>${hist.map(p=>`<tr><td>${new Date(p.ts).toLocaleDateString('en-CA')}${p.note?'<div class="muted">'+esc(p.note)+'</div>':''}</td><td class="r ${p.kind==='payout'?'goldtxt':'pos'}">${p.kind==='payout'?'Paid to you ':'Handed in '}${fmt(p.amount)}</td></tr>`).join('')}
+      <tr><td><b>Total handed in</b></td><td class="r pos"><b>${fmt(handed)}</b></td></tr></table></div>`:'<div class="empty">Nothing handed in yet.</div>'}
+    ${tabBlock}
+    <p class="muted">Only the club treasurer records cash received. These numbers update by themselves.</p>`;
 }
 
 /* ------------------------------- ADMIN ------------------------------------ */
